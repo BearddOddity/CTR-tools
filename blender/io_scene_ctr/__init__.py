@@ -5,7 +5,7 @@
 bl_info = {
     "name": "CTR-tools: Crash Team Racing models (.ctr)",
     "author": "CTR-tools contributors",
-    "version": (0, 1, 0),
+    "version": (0, 2, 0),
     "blender": (3, 6, 0),
     "location": "File > Import/Export > CTR model (.ctr); 3D View > Sidebar > CTR",
     "description": "Import, edit and export Crash Team Racing models, and save them as ctr-native skins",
@@ -144,6 +144,9 @@ class CTR_OT_export_skin(bpy.types.Operator, _ExportOptions):
     kind: EnumProperty(name="Kind", items=[("skin", "Skin", ""), ("costume", "Costume", "")], default="skin")
     mods_dir: StringProperty(name="Mods folder", subtype="DIR_PATH",
                              description="ctr-native's data folder\\mods (kept in the add-on's preferences)")
+    write_textures: BoolProperty(name="Repainted textures", default=True,
+                                 description="Write the racer's texture rectangles painted since import to "
+                                             "textures.vrm, which ctr-native loads while the skin is on")
 
     def invoke(self, context, event):
         p = prefs(context)
@@ -158,7 +161,8 @@ class CTR_OT_export_skin(bpy.types.Operator, _ExportOptions):
         col.prop(self, "kind")
         col.prop(self, "mods_dir")
         col.prop(self, "selected_only")
-        col.label(text="Textures: only ones already in the racer's VRAM (materials from an imported model).",
+        col.prop(self, "write_textures")
+        col.label(text="Paint over the racer's own textures (ctr_ materials); new pages can't be added.",
                   icon="INFO")
 
     def execute(self, context):
@@ -169,11 +173,86 @@ class CTR_OT_export_skin(bpy.types.Operator, _ExportOptions):
         objs = gather_objects(context, self.selected_only)
         try:
             folder, model, stats = export_skin(context, self.mods_dir, self.mod_name, self.character, self.kind, objs,
-                                               scale=self.scale or None)
+                                               scale=self.scale or None, write_textures=self.write_textures)
         except (CtrError, OSError) as e:
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
-        self.report({"INFO"}, f"Saved {folder}. {_stats_line(model, stats)}. Turn it on in the launcher's Mods tab.")
+        notes = stats[0].get("texture_notes", []) if stats else []
+        for n in notes[1:]:
+            self.report({"WARNING"}, n)
+        tex = f" {notes[0]}." if notes and notes[0].endswith("textures.vrm") else ""
+        self.report({"INFO"}, f"Saved {folder}. {_stats_line(model, stats)}.{tex} Turn it on in the launcher's Mods tab.")
+        return {"FINISHED"}
+
+
+class CTR_OT_paste_texture(bpy.types.Operator, ImportHelper):
+    """Put a picture over the active material's texture: it is scaled into the rectangle the faces with that
+    material use in the page (paint it further in Texture Paint, then Save as skin)"""
+    bl_idname = "ctr.paste_texture"
+    bl_label = "Paste image into CTR texture"
+    bl_options = {"REGISTER", "UNDO"}
+
+    filter_glob: StringProperty(default="*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.tif;*.tiff", options={"HIDDEN"})
+    only_selected_faces: BoolProperty(name="Selected faces only", default=False,
+                                      description="Fit the picture to the selected faces' UVs, not every face "
+                                                  "with the material")
+
+    @classmethod
+    def poll(cls, context):
+        o = context.active_object
+        m = o.active_material if o else None
+        return m is not None and "ctr_page_x" in m
+
+    def execute(self, context):
+        from .export_ctr import _material_image, _page_bytes
+        obj = context.active_object
+        mat = obj.active_material
+        page_img = _material_image(mat)
+        if page_img is None:
+            self.report({"ERROR"}, "this material has no texture page (import with a VRAM file)")
+            return {"CANCELLED"}
+        if obj.mode == "EDIT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        me = obj.data
+        uv = me.uv_layers.active
+        slot = obj.active_material_index
+        us, vs = [], []
+        for p in me.polygons:
+            if p.material_index != slot or (self.only_selected_faces and not p.select):
+                continue
+            for li in p.loop_indices:
+                u, v = uv.data[li].uv
+                us.append(min(255, max(0, int(round(u * 256)))))
+                vs.append(min(255, max(0, int(round((1 - v) * 256)))))
+        if not us:
+            self.report({"ERROR"}, "no faces use this material")
+            return {"CANCELLED"}
+        u0, u1, v0, v1 = min(us), max(us) + 1, min(vs), max(vs) + 1
+        try:
+            src = bpy.data.images.load(self.filepath, check_existing=False)
+        except RuntimeError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        sw, sh = src.size
+        spx = [0.0] * (sw * sh * 4)
+        src.pixels.foreach_get(spx)
+        bpy.data.images.remove(src)
+        page = [0.0] * (256 * 256 * 4)
+        page_img.pixels.foreach_get(page)
+        w, h = u1 - u0, v1 - v0
+        for y in range(h):
+            # Page row v0 + y is Blender row 255 - (v0 + y); the picture's top row is its last.
+            sy = min(sh - 1, int((h - 1 - y) * sh / h))
+            prow = (255 - (v0 + y)) * 256
+            for x in range(w):
+                sx = min(sw - 1, int(x * sw / w))
+                si = (sy * sw + sx) * 4
+                di = (prow + u0 + x) * 4
+                page[di:di + 4] = spx[si:si + 4]
+        page_img.pixels.foreach_set(page)
+        page_img.update()
+        page_img.pack()
+        self.report({"INFO"}, f"Pasted into {mat.name} at {u0},{v0} ({w}x{h} texels)")
         return {"FINISHED"}
 
 
@@ -188,6 +267,7 @@ class VIEW3D_PT_ctr(bpy.types.Panel):
         col.operator(IMPORT_SCENE_OT_ctr.bl_idname, icon="IMPORT")
         col.operator(EXPORT_SCENE_OT_ctr.bl_idname, icon="EXPORT")
         col.operator(CTR_OT_export_skin.bl_idname, icon="MOD_CLOTH")
+        col.operator(CTR_OT_paste_texture.bl_idname, icon="IMAGE_DATA")
         obj = context.active_object
         if obj is None or obj.type != "MESH":
             return
@@ -214,7 +294,8 @@ def menu_export(self, context):
     self.layout.operator(CTR_OT_export_skin.bl_idname, text="CTR skin for ctr-native")
 
 
-CLASSES = (CTR_AddonPreferences, IMPORT_SCENE_OT_ctr, EXPORT_SCENE_OT_ctr, CTR_OT_export_skin, VIEW3D_PT_ctr)
+CLASSES = (CTR_AddonPreferences, IMPORT_SCENE_OT_ctr, EXPORT_SCENE_OT_ctr, CTR_OT_export_skin, CTR_OT_paste_texture,
+           VIEW3D_PT_ctr)
 
 
 def register():
