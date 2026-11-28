@@ -7,6 +7,7 @@ import json
 import bpy
 
 from . import ctr_model
+from .textures import COLORS, rect_for
 from .vram import load_vram
 
 UNTEXTURED = "ctr_untextured"
@@ -99,6 +100,14 @@ def _textured_material(key, vram, cache):
         img.pixels.foreach_set([c / 255.0 for c in flat])
         img.pack()
         tex.image = img
+        # The page as imported: export writes back only the rectangles painted since.
+        orig = img.copy()
+        orig.name = name + ".orig"
+        orig.use_fake_user = True
+        orig.pack()
+        mat["ctr_orig"] = orig.name
+        if bpp in COLORS:
+            mat["ctr_clut"] = [vram.word(pal_x * 16 + i, pal_y) for i in range(COLORS[bpp])]
     cache[name] = mat
     return mat
 
@@ -163,6 +172,17 @@ def build_mesh_object(mesh, scale, vram, mat_cache, name):
             poly_mats.append(slot_for(_untextured_material()))
     if poly_mats:
         me.polygons.foreach_set("material_index", poly_mats)
+
+    # Each material keeps the texel rectangles the model's own layouts use: the only ones a skin may repaint.
+    rects_by_mat = {}
+    for t in face_tris:
+        if t.tex:
+            lay = mesh.layouts[t.tex - 1]
+            rects_by_mat.setdefault(material_name(lay.material_key()), set()).add(rect_for(lay.uv[:3], lay.bpp))
+    for mname, rects in rects_by_mat.items():
+        mat = mat_cache[mname]   # its own name may carry a .001 when an earlier import made one
+        rects |= set(tuple(r) for r in json.loads(mat.get("ctr_rects", "[]")))
+        mat["ctr_rects"] = json.dumps(sorted(rects))
 
     # Corner colors, UVs and the double sided flag.
     col = me.color_attributes.new("Col", "BYTE_COLOR", "CORNER")

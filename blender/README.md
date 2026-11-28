@@ -8,7 +8,7 @@ It is plain Python inside Blender (3.6 to 5.x), with no .NET or other program ne
 
 ## Install
 
-1. `python blender/build_zip.py` writes `blender/dist/ctr_tools-0.1.0.zip`.
+1. `python blender/build_zip.py` writes `blender/dist/ctr_tools-0.2.0.zip`.
 2. In Blender: Edit > Preferences > Add-ons (4.2 and later: Get Extensions, then the menu at the top right)
    > Install from Disk, and pick the zip.
 3. The add-on's preferences take your ctr-native **Mods folder** (its data folder's `mods\`) and an
@@ -31,14 +31,21 @@ It is plain Python inside Blender (3.6 to 5.x), with no .NET or other program ne
 - **File > Export > CTR model (.ctr)** writes the selected meshes, one level of detail each (in the order
   they were imported).
 - **File > Export > CTR skin for ctr-native**, or **Save as ctr-native skin** in the sidebar, writes
-  `mods\<name>\mod.ini` (`kind`, `character`, `name`) and `mods\<name>\model.ctr`. Turn it on in the
-  launcher: Settings > Mods, then the racer's choice. The disc is never touched.
+  `mods\<name>\mod.ini` (`kind`, `character`, `name`) and `mods\<name>\model.ctr`, plus
+  `mods\<name>\textures.vrm` when a texture was repainted. Turn it on in the launcher: Settings > Mods, then the
+  racer's choice. The disc is never touched.
+- **Repaint textures:** paint a `ctr_` material's page image (Texture Paint, or an image editor and reload), or
+  pick a face's material and press **Paste image into CTR texture** in the sidebar to scale a picture into the
+  texels those faces use. Save as ctr-native skin then writes only the texture rectangles that changed.
 
 ## What the game can take
 
-- **Textures:** only those already in the game's VRAM. A material with an image of its own is refused on
-  export: use a `ctr_` material from an imported model, or make the faces untextured (colors only).
-  New textures are a later step.
+- **Textures:** the racer's own texture pages, repainted. A skin may only write the texel rectangles the racer's
+  own texture layouts use (and their palettes), so paint inside those: faces whose UVs reach outside them keep
+  the disc's texels, and the export says how many. A 4 or 8 bit page keeps its 16 or 256 colors: new colors make
+  the palette again from everything the racer draws with it (the export says so). At most 1024 blocks and 512 KB.
+  A material with an image of its own is refused: use a `ctr_` material from an imported model (import it with
+  its VRAM, so the page and palette are kept), or make the faces untextured.
 - **Colors:** 128 per mesh. More are reduced (low bits dropped) and the export says so.
 - **Size:** a vertex is one byte per axis, scaled per mesh: a mesh can be about 500 world units across.
 - **Animations:** written uncompressed (the game reads either kind). Every frame needs the mesh's own
@@ -48,7 +55,8 @@ It is plain Python inside Blender (3.6 to 5.x), with no .NET or other program ne
 
 ## Tests
 
-- `python blender/tests/test_ctr_model.py` checks the reader and writer without Blender.
+- `python blender/tests/test_ctr_model.py` and `python blender/tests/test_textures.py` check the reader, writer
+  and texture blocks without Blender.
 - `blender -b --python-exit-code 1 --python blender/tests/test_blender.py` (or any Python with the `bpy`
   module) imports, edits and exports inside Blender.
 

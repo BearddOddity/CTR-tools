@@ -7,8 +7,12 @@ import os
 
 import bpy
 
-from . import ctr_model
+from . import ctr_model, textures
 from .ctr_model import CtrError
+
+# What ctr-native takes from a skin's textures.vrm.
+MAX_BLOCKS = 1024
+MAX_PIXEL_BYTES = 512 * 1024
 
 MAT_KEYS = ("ctr_page_x", "ctr_page_y", "ctr_pal_x", "ctr_pal_y", "ctr_bpp", "ctr_blend")
 
@@ -211,14 +215,87 @@ def export_ctr(context, filepath, objs, scale=None, name=None):
     return model, stats
 
 
-def export_skin(context, mods_dir, mod_name, character, kind, objs, scale=None):
-    """mods/<mod_name>/mod.ini + model.ctr, the layout ctr-native's Mods tab reads."""
+def _page_bytes(img):
+    """A 256x256 Blender image as RGBA bytes, top row first."""
+    if tuple(img.size) != (256, 256):
+        raise CtrError(f"image {img.name!r} is {img.size[0]}x{img.size[1]}: a texture page stays 256x256")
+    px = [0.0] * (256 * 256 * 4)
+    img.pixels.foreach_get(px)
+    rows = []
+    for r in range(255, -1, -1):
+        rows.append(bytes(min(255, max(0, int(round(c * 255)))) for c in px[r * 1024:(r + 1) * 1024]))
+    return b"".join(rows)
+
+
+def _material_image(mat):
+    if mat.node_tree is None:
+        return None
+    for n in mat.node_tree.nodes:
+        if n.type == "TEX_IMAGE" and n.image is not None:
+            return n.image
+    return None
+
+
+def skin_texture_blocks(objs):
+    """VRAM blocks for the texture pages painted since import, limited to the racer's own texture rectangles.
+
+    Returns (blocks, notes).
+    """
+    import json
+    mats, notes, outside = {}, [], 0
+    for obj in objs:
+        me = obj.data
+        uv_layer = me.uv_layers.active
+        me.calc_loop_triangles()
+        for tri in me.loop_triangles:
+            mat = me.materials[tri.material_index] if tri.material_index < len(me.materials) else None
+            key = _material_layout(mat)
+            if key is None or uv_layer is None:
+                continue
+            if mat.name not in mats:
+                mats[mat.name] = (mat, key, [tuple(r) for r in json.loads(mat.get("ctr_rects", "[]"))])
+            uvs = [(min(255, max(0, int(round(uv_layer.data[l].uv[0] * 256)))),
+                    min(255, max(0, int(round((1.0 - uv_layer.data[l].uv[1]) * 256))))) for l in tri.loops]
+            if not textures.inside_any(textures.rect_for(uvs, key[4]), mats[mat.name][2]):
+                outside += 1
+    work = []
+    for mat, key, rects in mats.values():
+        img = _material_image(mat)
+        if img is None or not rects:
+            continue
+        orig = bpy.data.images.get(mat.get("ctr_orig", ""))
+        work.append({"key": key, "page": _page_bytes(img), "orig": _page_bytes(orig) if orig else None,
+                     "clut": list(mat.get("ctr_clut", [])), "rects": rects})
+    blocks, more = textures.vram_blocks(work)
+    notes += more
+    if outside:
+        notes.append(f"{outside} triangle(s) draw outside the racer's own textures: the game won't let a skin write "
+                     "there, so those texels stay as the disc has them")
+    pixel_bytes = sum(2 * w * h for _x, _y, w, h, _d in blocks)
+    if len(blocks) > MAX_BLOCKS or pixel_bytes > MAX_PIXEL_BYTES:
+        raise CtrError(f"{len(blocks)} texture blocks, {pixel_bytes // 1024} KB: ctr-native takes at most "
+                       f"{MAX_BLOCKS} blocks and {MAX_PIXEL_BYTES // 1024} KB")
+    return blocks, notes
+
+
+def export_skin(context, mods_dir, mod_name, character, kind, objs, scale=None, write_textures=True):
+    """mods/<mod_name>/mod.ini + model.ctr (+ textures.vrm), the layout ctr-native's Mods tab reads."""
     if not mods_dir:
         raise CtrError("set the mods folder (ctr-native's data folder\\mods) first")
     folder = os.path.join(bpy.path.abspath(mods_dir), ctr_model.safe_folder_name(mod_name))
     ini = ctr_model.skin_ini(mod_name, character, kind)
+    blocks, notes = skin_texture_blocks(objs) if write_textures else ([], [])
     os.makedirs(folder, exist_ok=True)
     model, stats = export_ctr(context, os.path.join(folder, "model.ctr"), objs, scale=scale, name=character)
     with open(os.path.join(folder, "mod.ini"), "w", encoding="utf-8", newline="\n") as f:
         f.write(ini)
+    tex_path = os.path.join(folder, "textures.vrm")
+    if blocks:
+        with open(tex_path, "wb") as f:
+            f.write(textures.write_vrm(blocks))
+        notes.insert(0, f"{len(blocks)} texture block(s) in textures.vrm")
+    elif write_textures and os.path.exists(tex_path):
+        os.remove(tex_path)   # nothing repainted any more: an old one would still paint
+    if stats:
+        stats[0]["texture_notes"] = notes
     return folder, model, stats
