@@ -1,0 +1,17 @@
+schema_version = "1.0.0"
+
+id = "ctr_tools"
+version = "0.1.0"
+name = "CTR-tools: Crash Team Racing models"
+tagline = "Import, edit and export Crash Team Racing models and skins"
+maintainer = "CTR-tools contributors"
+type = "add-on"
+website = "https://github.com/CTR-tools/CTR-tools"
+tags = ["Import-Export", "Game Engine"]
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-2.0-only"]
+
+[permissions]
+files = "Read CTR models and VRAM, write models and skin folders"
