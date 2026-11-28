@@ -164,8 +164,9 @@ def main():
                 report["vrm"].append({"index": i, "name": name, "blocks": v.filled})
             except Exception as e:  # noqa: BLE001
                 report["problems"].append(f"{i} {name}: vrm: {e}")
-            if args.extract and name == "packs/shared.vrm":
-                open(os.path.join(args.out, "shared.vrm"), "wb").write(entry)
+            if args.extract and name in ("packs/shared.vrm", "models/cutscenes1.vrm"):
+                with open(os.path.join(args.out, os.path.basename(name)), "wb") as f:
+                    f.write(entry)
             continue
         if not name.endswith(".ctr"):
             continue

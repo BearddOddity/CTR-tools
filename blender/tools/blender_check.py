@@ -67,7 +67,12 @@ def main():
         if not name.endswith(".ctr") or name.endswith(".export.ctr"):
             continue
         bpy.ops.wm.read_factory_settings(use_empty=True)
-        model, objs = import_ctr(bpy.context, os.path.join(folder, name), [vrm] if os.path.exists(vrm) else [], 0.01)
+        vrms = [vrm] if os.path.exists(vrm) else []
+        # Boss and cutscene models take their textures from models/cutscenes1.vrm.
+        cut = os.path.join(folder, "cutscenes1.vrm")
+        if name.startswith(("papubody", "oxidedance")) and os.path.exists(cut):
+            vrms.insert(0, cut)
+        model, objs = import_ctr(bpy.context, os.path.join(folder, name), vrms, 0.01)
         o = objs[0]
         dims = tuple(round(d, 3) for d in o.dimensions)
         textured = sum(1 for m in o.data.materials if m and "ctr_page_x" in m)
