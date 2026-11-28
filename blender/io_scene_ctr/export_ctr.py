@@ -121,6 +121,7 @@ def mesh_from_object(obj, scale, stats=None):
         key = _material_layout(mat)
         vs = tuple(tri.vertices)
         cols = [color_index[mapped[loop_colors[l]]] for l in tri.loops]
+        corners = tuple((vs[i], cols[i]) for i in range(3))
         tex = 0
         if key is not None:
             if uv_layer is None:
@@ -129,18 +130,10 @@ def mesh_from_object(obj, scale, stats=None):
             for l in tri.loops:
                 u, v = uv_layer.data[l].uv
                 uvs.append((min(255, max(0, int(round(u * 256)))), min(255, max(0, int(round((1.0 - v) * 256))))))
-            # Commands draw face (a, b, c) as a, c, b, and layout UV i belongs to command corner i.
-            a, b, c = uvs
-            page_x, page_y, pal_x, pal_y, bpp, blend = key
-            lay = ctr_model.TextureLayout((a, c, b, b), pal_x, pal_y, page_x, page_y, blend, bpp)
-            raw = lay.pack()
-            if raw not in layout_index:
-                layout_index[raw] = len(layouts)
-                layouts.append(lay)
-            tex = layout_index[raw] + 1
+            corners, tex = ctr_model.layout_for(corners, tuple(uvs), key, layouts, layout_index)
             if tex > ctr_model.MAX_LAYOUTS:
-                raise CtrError(f"{obj.name}: more than {ctr_model.MAX_LAYOUTS} distinct textured triangles")
-        corners = tuple((vs[i], cols[i]) for i in range(3))
+                raise CtrError(f"{obj.name}: more than {ctr_model.MAX_LAYOUTS} textured triangles with their own "
+                               "UVs; share more UVs or split the mesh")
         faces.append((corners, tex, not ds[tri.polygon_index]))
     if not faces:
         raise CtrError(f"{obj.name}: no faces")

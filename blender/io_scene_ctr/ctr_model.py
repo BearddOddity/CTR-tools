@@ -39,9 +39,11 @@ STACK_SLOTS = 88
 MAX_COLORS = 128       # 7 bits of color index
 MAX_LAYOUTS = 511      # 9 bits of texture index, 0 = untextured
 
-# A vertex is a byte per axis: world = (byte + frame offset) * mesh scale / MODEL_UNIT.
-# (The renderer loads scale >> 2 into a 4.12 GTE matrix.)
-MODEL_UNIT = 16384.0
+# A vertex is three bytes (x, z, y: the second byte is the model's Z, the third its Y) and the model's
+# position is (byte + frame offset) * mesh scale / MODEL_UNIT on each axis. The renderer packs
+# (x + pos.x, z byte + pos.y, y byte + pos.z) << 2 and loads scale >> 2 into a 4.12 GTE matrix
+# (RenderBucket_PackModelVertexXY, RenderBucket_ModelVertexZ).
+MODEL_UNIT = 4096.0
 
 CHARACTERS = (
     "crash", "cortex", "tiny", "coco", "ngin", "dingo", "polar", "pura",
@@ -104,8 +106,8 @@ class Frame:
     def positions(self, scale):
         sx, sy, sz = scale
         ox, oy, oz = self.offset
-        return [((x + ox) * sx / MODEL_UNIT, (y + oy) * sy / MODEL_UNIT, (z + oz) * sz / MODEL_UNIT)
-                for x, y, z in self.verts]
+        return [((x + ox) * sx / MODEL_UNIT, (zb + oy) * sy / MODEL_UNIT, (yb + oz) * sz / MODEL_UNIT)
+                for x, yb, zb in self.verts]
 
 
 class Anim:
@@ -152,7 +154,7 @@ class Mesh:
         return [f for a in self.anims for f in a.frames]
 
     def vertex_count(self):
-        return sum(1 for c in self.commands if not (c >> 24) & CMD_STACK)
+        return sum(1 for c in self.commands if (c >> 16) and not (c >> 24) & CMD_STACK)
 
 
 class Model:
@@ -285,7 +287,8 @@ def read_model(data):
 
         nverts = mesh.vertex_count()
         max_color = max(((c >> 9) & 0x7F for c in mesh.commands), default=0)
-        max_tex = max((c & 0x1FF for c in mesh.commands), default=0)
+        max_color = max([max_color] + [(c >> 2) & 0x7F for c in mesh.commands if is_color_only(c)])
+        max_tex = max((c & 0x1FF for c in mesh.commands if not is_color_only(c)), default=0)
 
         mesh.colors = [tuple(b[ptr_clut + i * 4:ptr_clut + i * 4 + 4]) for i in range(max_color + 1)]
         for i in range(max_tex):
@@ -336,38 +339,59 @@ class Triangle:
         self.uv = uv        # per corner (u, v) pixels in the page, or None
 
 
+def is_color_only(c):
+    """A command with no flags and stack slot 0 only sets the next triangle's colors."""
+    return (c >> 16) == 0
+
+
 def triangles(mesh):
-    """Walk the command list as the renderer does and give each triangle it draws."""
+    """Walk the command list as RenderBucket_DrawFunc_Normal does and give each triangle it draws.
+
+    The first triangle of a strip takes its texture and flags from the strip's first command, each later one
+    from its own (the command that adds its last vertex). The swap flag counts from the fourth vertex on.
+    """
     stack = [None] * 256
     temp = [None] * 4
     vindex = 0
     strip = 0
+    prim = 0
     out = []
     for c in mesh.commands:
+        if is_color_only(c):
+            a, b = (c >> 9) & 0x7F, (c >> 2) & 0x7F
+            for i, col in ((1, a), (2, a), (3, b)):
+                if temp[i] is not None:
+                    temp[i] = (temp[i][0], col)
+            continue
         flags = c >> 24
         slot = (c >> 16) & 0xFF
         color = (c >> 9) & 0x7F
-        tex = c & 0x1FF
         if not flags & CMD_STACK:
             stack[slot] = vindex
             vindex += 1
-        layout = mesh.layouts[tex - 1] if 0 < tex <= len(mesh.layouts) else None
         temp = temp[1:] + [None if stack[slot] is None else (stack[slot], color)]
-        if flags & CMD_SWAP:
-            temp[1] = temp[0]
+        if flags & CMD_NEW_STRIP or strip == 0:
+            prim = c
         if flags & CMD_NEW_STRIP:
             strip = 0
-        if strip >= 2 and None not in temp[1:]:
-            c0, c1, c2 = temp[1], temp[2], temp[3]
-            uv = None
-            if layout is not None:
-                uv = {0: layout.uv[0], 1: layout.uv[1], 2: layout.uv[2]}
-            # Face order as CTR-tools' OBJ export writes it (c0, c2, c1); the flip flag reverses it.
-            order = (1, 2, 0) if flags & CMD_FLIP else (0, 2, 1)
-            corners = [(c0, c1, c2)[i] for i in order]
-            out.append(Triangle(corners, tex if layout else 0, bool(flags & CMD_CULL),
-                                [uv[i] for i in order] if uv else None))
+        if strip > 2 and flags & CMD_SWAP:
+            temp[1] = temp[0]
+        if strip < 2:
+            strip += 1
+            continue
+        draw = prim if strip == 2 else c
         strip += 1
+        if None in temp[1:]:
+            continue
+        dflags = draw >> 24
+        tex = draw & 0x1FF
+        layout = mesh.layouts[tex - 1] if 0 < tex <= len(mesh.layouts) else None
+        c0, c1, c2 = temp[1], temp[2], temp[3]
+        # Face order as CTR-tools' OBJ export writes it (c0, c2, c1); the flip flag reverses it.
+        order = (1, 2, 0) if dflags & CMD_FLIP else (0, 2, 1)
+        corners = [(c0, c1, c2)[i] for i in order]
+        uv = [layout.uv[i] for i in order] if layout is not None else None
+        out.append(Triangle(corners, tex if layout else 0, bool(dflags & CMD_CULL), uv))
     return out
 
 
@@ -512,9 +536,34 @@ def quantize(positions_per_frame):
             offset.append(o)
         verts = []
         for p in ps:
-            verts.append(tuple(min(255, max(0, int(round(p[a] * MODEL_UNIT / scale[a] - offset[a])))) for a in range(3)))
+            q = [min(255, max(0, int(round(p[a] * MODEL_UNIT / scale[a] - offset[a])))) for a in range(3)]
+            verts.append((q[0], q[2], q[1]))   # stored x, z, y
         frames.append(Frame(tuple(offset), verts))
     return tuple(scale), frames
+
+
+def layout_for(corners, uvs, key, layouts, index):
+    """A textured face's layout, sharing one already made where a turn of the face's corners fits it.
+
+    corners/uvs: per face corner, in face order; key: TextureLayout.material_key() order (page_x, page_y,
+    pal_x, pal_y, bpp, blend). Returns (corners turned, texture index); layouts and index grow.
+    """
+    page_x, page_y, pal_x, pal_y, bpp, blend = key
+    first = None
+    for r in range(3):
+        cs = corners[r:] + corners[:r]
+        a, b, c = uvs[r:] + uvs[:r]
+        # Commands draw face (a, b, c) as a, c, b, and layout UV i belongs to command corner i.
+        lay = TextureLayout((a, c, b, b), pal_x, pal_y, page_x, page_y, blend, bpp)
+        raw = lay.pack()
+        if raw in index:
+            return tuple(cs), index[raw] + 1
+        if first is None:
+            first = (tuple(cs), lay, raw)
+    cs, lay, raw = first
+    index[raw] = len(layouts)
+    layouts.append(lay)
+    return cs, len(layouts)
 
 
 def encode_commands(faces, slots=STACK_SLOTS):
@@ -541,7 +590,8 @@ def encode_commands(faces, slots=STACK_SLOTS):
                 flags |= CMD_STACK
             else:
                 # The least recently used slot that this triangle does not hold.
-                slot = min((s for s in range(slots) if s not in in_use), key=lambda s: last_use[s])
+                # Slot 0 is never used: flags 0 in slot 0 would read as a color-only command.
+                slot = min((s for s in range(1, slots) if s not in in_use), key=lambda s: last_use[s])
                 if holder[slot] is not None:
                     del slot_of[holder[slot]]
                 holder[slot] = key

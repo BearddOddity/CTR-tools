@@ -21,6 +21,9 @@ sys.path.insert(0, os.path.join(HERE, "..", "io_scene_ctr"))
 import ctr_model as cm  # noqa: E402
 import vram as vr  # noqa: E402
 
+# Beside the racers, a few models of other kinds to import with --extract.
+EXTRA = {"models/boss_body/papubody1.ctr", "models/trophy_win/oxidedance.ctr"}
+
 SYNC = b"\x00" + b"\xff" * 10 + b"\x00"
 
 
@@ -65,6 +68,27 @@ class Disc:
         raise SystemExit(f"{name} is not in the image's root")
 
 
+def read_bigfile(path):
+    """BIGFILE.BIG from a disc image, a folder holding it (an extracted disc), or the file itself."""
+    if os.path.isdir(path):
+        for root, _dirs, files in os.walk(path):
+            for f in files:
+                if f.upper() == "BIGFILE.BIG":
+                    path = os.path.join(root, f)
+                    break
+            else:
+                continue
+            break
+        else:
+            raise SystemExit(f"no BIGFILE.BIG under {path}")
+    if os.path.basename(path).upper().startswith("BIGFILE"):
+        with open(path, "rb") as f:
+            return f.read()
+    disc = Disc(path)
+    lba, size = disc.find("BIGFILE.BIG")
+    return disc.read(lba, size)
+
+
 def load_names(path):
     names = {}
     if path and os.path.exists(path):
@@ -93,15 +117,11 @@ def rebuild(mesh):
         vs = [vert[e] for e, _c in t.corners]
         if len(set(vs)) < 3:
             continue
+        corners = tuple((vs[k], t.corners[k][1]) for k in range(3))
         tex = 0
         if t.tex:
-            src = mesh.layouts[t.tex - 1]
-            a, b, c = t.uv
-            lay = cm.TextureLayout((a, c, b, b), src.pal_x, src.pal_y, src.page_x, src.page_y, src.blend, src.bpp)
-            tex = lay_index.setdefault(lay.pack(), len(lay_index)) + 1
-            if tex > len(layouts):
-                layouts.append(lay)
-        faces.append((tuple((vs[k], t.corners[k][1]) for k in range(3)), tex, t.cull))
+            corners, tex = cm.layout_for(corners, tuple(t.uv), mesh.layouts[t.tex - 1].material_key(), layouts, lay_index)
+        faces.append((corners, tex, t.cull))
     commands, order = cm.encode_commands(faces)
     per = [[w[rep[v]] for v in order] for w in world]
     scale, new_frames = cm.quantize(per)
@@ -120,7 +140,7 @@ def rebuild(mesh):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("disc")
+    ap.add_argument("disc", help="the disc image (.bin/.iso), an extracted disc folder, or BIGFILE.BIG")
     ap.add_argument("--out", default=os.path.join(HERE, "..", "disc-check"))
     ap.add_argument("--names", default=os.path.join(HERE, "..", "..", "ctr-tools", "CTRFramework", "Data",
                                                     "big_usa_release.txt"))
@@ -128,12 +148,10 @@ def main():
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
 
-    disc = Disc(args.disc)
-    lba, size = disc.find("BIGFILE.BIG")
-    big = disc.read(lba, size)
+    big = read_bigfile(args.disc)
     count = struct.unpack_from("<I", big, 4)[0]
     names = load_names(args.names)
-    report = {"disc": os.path.basename(args.disc), "raw_sectors": disc.raw, "bigfile_entries": count,
+    report = {"disc": os.path.basename(args.disc), "bigfile_entries": count,
               "models": [], "vrm": [], "problems": []}
     max_slot = 0
     for i in range(count):
@@ -194,10 +212,10 @@ def main():
                     report["problems"].append(f"{i} {name}: {m.name}: {kept} faces exported, {got} read back")
             ok = cm.read_model(cm.write_model(rebuilt))
             row["rebuilt_tris"] = [len(cm.triangles(m)) for m in ok.meshes]
-            if args.extract and name.startswith("models/racers/hi/"):
+            if args.extract and (name.startswith("models/racers/hi/") or name in EXTRA):
                 open(os.path.join(args.out, os.path.basename(name)), "wb").write(entry)
         except Exception as e:  # noqa: BLE001
-            report["problems"].append(f"{i} {name}: {type(e).__name__}: {e}")
+            report["problems"].append(f"{i} {name}: {type(e).__name__}: {e} ({n} bytes, starts {bytes(entry[:16]).hex()})")
             row["error"] = str(e)
         report["models"].append(row)
     report["max_stack_slot_in_originals"] = max_slot

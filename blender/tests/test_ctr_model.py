@@ -147,6 +147,59 @@ class ModelTests(unittest.TestCase):
         verts = cm.decompress_frame(stream, deltas)
         self.assertEqual(verts, [(10, 6, 5), (13, 6, 6)])
 
+    def strip_mesh(self, commands, nverts):
+        mesh = cm.Mesh()
+        mesh.commands = commands
+        mesh.colors = [(k, k, k, 0) for k in range(8)]
+        mesh.layouts = [cm.TextureLayout(((1, 2), (3, 4), (5, 6), (5, 6)), page_x=1),
+                        cm.TextureLayout(((7, 8), (9, 10), (11, 12), (11, 12)), page_x=2)]
+        mesh.frame = cm.Frame((0, 0, 0), [(i, 0, 0) for i in range(nverts)])
+        return mesh
+
+    def cmd(self, flags, slot, color=0, tex=0):
+        return (flags << 24) | (slot << 16) | (color << 9) | tex
+
+    def test_strip_rules(self):
+        S, L = cm.CMD_NEW_STRIP, cm.CMD_SWAP
+        commands = [
+            self.cmd(S, 1, 0, 1),   # the strip's first command: the first triangle's texture
+            self.cmd(L, 2, 1, 0),   # swap before the fourth vertex does nothing
+            self.cmd(0, 3, 2, 2),
+            self.cmd(L, 4, 3, 2),   # fourth vertex with swap: (v1, v3, v4), not (v2, v3, v4)
+        ]
+        tris = cm.triangles(self.strip_mesh(commands, 4))
+        self.assertEqual(len(tris), 2)
+        self.assertEqual(tris[0].tex, 1)
+        self.assertEqual(sorted(e for e, _ in tris[0].corners), [0, 1, 2])
+        self.assertEqual(tris[1].tex, 2)
+        self.assertEqual(sorted(e for e, _ in tris[1].corners), [0, 2, 3])
+
+    def test_color_only_command(self):
+        S = cm.CMD_NEW_STRIP
+        commands = [self.cmd(S, 1, 1), self.cmd(0, 2, 1), (5 << 9) | (6 << 2), self.cmd(0, 3, 7)]
+        mesh = self.strip_mesh(commands, 3)
+        self.assertEqual(mesh.vertex_count(), 3)
+        t = cm.triangles(mesh)[0]
+        # It recolors the strip's last two vertices (5, 6), then v3 brings its own (7).
+        self.assertEqual(sorted(c for _, c in t.corners), [5, 6, 7])
+
+    def test_axis_order(self):
+        # Stored bytes are (x, z, y): the second byte is the model's Z.
+        f = cm.Frame((0, 10, 20), [(1, 2, 3)])
+        x, y, z = f.positions((4096, 4096, 4096))[0]
+        self.assertEqual((x, y, z), (1.0, 13.0, 22.0))
+        scale, frames = cm.quantize([[(1.0, 13.0, 22.0), (2.0, 14.0, 25.0)]])
+        back = frames[0].positions(scale)
+        self.assertAlmostEqual(back[1][2], 25.0, delta=scale[2] / cm.MODEL_UNIT)
+
+    def test_layouts_shared_across_turns(self):
+        layouts, index = [], {}
+        key = (9, 0, 3, 250, 0, 3)
+        c1, t1 = cm.layout_for(((0, 0), (1, 0), (2, 0)), ((1, 1), (2, 2), (3, 3)), key, layouts, index)
+        c2, t2 = cm.layout_for(((1, 0), (2, 0), (0, 0)), ((2, 2), (3, 3), (1, 1)), key, layouts, index)
+        self.assertEqual((t1, t2, len(layouts)), (1, 1, 1))
+        self.assertEqual(c1, c2)
+
     def test_skin_ini(self):
         ini = cm.skin_ini("Gold  Crash", "crash")
         self.assertIn("kind = skin", ini)

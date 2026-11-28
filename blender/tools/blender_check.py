@@ -44,6 +44,8 @@ def render(path, objs):
 
 def main():
     folder = sys.argv[sys.argv.index("--") + 1] if "--" in sys.argv else os.path.join(HERE, "..", "disc-check")
+    # Blender reads a relative render path from its own folder, not this one.
+    folder = os.path.abspath(folder)
     io_scene_ctr.register()
     vrm = os.path.join(folder, "shared.vrm")
     lines = []

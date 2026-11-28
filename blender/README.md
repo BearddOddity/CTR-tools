@@ -17,7 +17,7 @@ It is plain Python inside Blender (3.6 to 5.x), with no .NET or other program ne
 ## Use
 
 - **File > Import > CTR model (.ctr)**, or the **CTR** tab in the 3D view's sidebar. Pick the model
-  (for a racer, `models\racers\hi\crash.ctr` from BIGFILE.BIG; CTR-tools' bigtool extracts it) and, for
+  (for a racer, `models\racers\hi\crash.ctr` from BIGFILE.BIG: CTR-tools' bigtool or `blender/tools/check_disc.py --extract` gets it out) and, for
   textures, the `.vrm` holding them (`packs\shared.vrm`, or a level's `data.vrm`). Each level of detail
   becomes its own object in a collection named after the model; the most detailed one is shown.
   - Colors are a corner color attribute, `Col`.
