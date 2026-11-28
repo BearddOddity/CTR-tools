@@ -22,9 +22,23 @@ from io_scene_ctr.import_ctr import import_ctr  # noqa: E402
 
 def render(path, objs):
     scene = bpy.context.scene
-    scene.render.engine = "BLENDER_WORKBENCH"
-    scene.display.shading.color_type = "TEXTURE"
-    scene.display.shading.light = "FLAT"
+    # EEVEE draws the materials as the add-on builds them: texture x vertex color, and vertex color alone
+    # on untextured faces (Workbench would show those grey).
+    engines = {e.identifier for e in bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items}
+    scene.render.engine = next(e for e in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE", "BLENDER_WORKBENCH") if e in engines)
+    if scene.render.engine == "BLENDER_WORKBENCH":
+        scene.display.shading.color_type = "TEXTURE"
+        scene.display.shading.light = "FLAT"
+    world = scene.world or bpy.data.worlds.new("World")
+    scene.world = world
+    world.color = (1.0, 1.0, 1.0)
+    try:
+        bg = world.node_tree.nodes.get("Background")
+        bg.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+        bg.inputs["Strength"].default_value = 1.0
+    except AttributeError:
+        pass
+    scene.view_settings.view_transform = "Standard"
     scene.render.resolution_x = scene.render.resolution_y = 640
     scene.render.film_transparent = False
     pts = [o.matrix_world @ Vector(c) for o in objs for c in o.bound_box]
@@ -57,6 +71,12 @@ def main():
         o = objs[0]
         dims = tuple(round(d, 3) for d in o.dimensions)
         textured = sum(1 for m in o.data.materials if m and "ctr_page_x" in m)
+        plain = [i for i, m in enumerate(o.data.materials) if m and m.get("ctr_untextured")]
+        untextured = sum(1 for p in o.data.polygons if p.material_index in plain)
+        # Winding check: most faces of a closed-ish model point away from its middle.
+        mid = sum((v.co for v in o.data.vertices), Vector()) / max(1, len(o.data.vertices))
+        out_faces = sum(1 for p in o.data.polygons if p.normal.dot(p.center - mid) > 0)
+        outward = round(100.0 * out_faces / max(1, len(o.data.polygons)))
         out = os.path.join(folder, name[:-4] + ".export.ctr")
         _m, stats = export_ctr(bpy.context, out, objs)
         back = cm.read_model_file(out)
@@ -68,7 +88,7 @@ def main():
                 lines.append(f"{name}: no render ({e})")
         bpy.ops.wm.save_as_mainfile(filepath=os.path.join(folder, name[:-4] + ".blend"))
         lines.append(f"{name}: {len(objs)} lods, {len(o.data.polygons)} faces, size {dims} m, {textured} textured "
-                     f"materials, shape keys {len(o.data.shape_keys.key_blocks) if o.data.shape_keys else 0}; "
+                     f"materials, {untextured} untextured faces, {outward}% facing out, shape keys {len(o.data.shape_keys.key_blocks) if o.data.shape_keys else 0}; "
                      f"export {[s['triangles'] for s in stats]} tris, read back {len(back.meshes)} meshes")
     report = os.path.join(folder, "blender.txt")
     with open(report, "w") as f:
