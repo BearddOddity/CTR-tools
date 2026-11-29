@@ -121,6 +121,24 @@ class TextureTests(unittest.TestCase):
                 self.assertEqual(tx.to_word(*pa[o:o + 4]), tx.to_word(*page[o:o + 4]), (u, v))
         self.assertEqual(tx.to_word(*pb[0:4]), 0x001F)
 
+    def test_semi_transparent_entries(self):
+        # Palettes often set bit 15 (semi-transparency) on their colors: a painted color matches them anyway.
+        clut = [0, 0x8555, 0x801F] + [0x9C00] * 13
+        orig = page_of((248, 0, 0, 255))
+        page = bytearray(orig)
+        paint(page, (0, 0, 2, 1), tx.word_rgb(0x0555) + (255,))
+        m = {"key": (9, 0, 3, 250, 0, 0), "page": page, "orig": bytes(orig), "clut": clut, "rects": [(0, 0, 4, 1)]}
+        blocks, notes = tx.vram_blocks([m])
+        self.assertEqual(notes, [])
+        self.assertEqual(blocks[0][4], [0x2211])
+        # A rebuilt palette keeps the old words of the colors it still has.
+        paint(page, (2, 0, 3, 1), (0, 248, 0, 255))
+        blocks, notes = tx.vram_blocks([m])
+        self.assertEqual(len(notes), 1)
+        pal = blocks[-1][4]
+        self.assertIn(0x8555, pal)
+        self.assertNotIn(0x0555, pal)
+
     def test_missing_palette(self):
         orig = page_of((248, 0, 0, 255))
         page = bytearray(orig)
