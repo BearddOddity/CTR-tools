@@ -5,7 +5,7 @@
 bl_info = {
     "name": "CTR-tools: Crash Team Racing models (.ctr)",
     "author": "CTR-tools contributors",
-    "version": (0, 2, 0),
+    "version": (0, 2, 1),
     "blender": (3, 6, 0),
     "location": "File > Import/Export > CTR model (.ctr); 3D View > Sidebar > CTR",
     "description": "Import, edit and export Crash Team Racing models, and save them as ctr-native skins",

@@ -8,7 +8,7 @@ It is plain Python inside Blender (3.6 to 5.x), with no .NET or other program ne
 
 ## Install
 
-1. `python blender/build_zip.py` writes `blender/dist/ctr_tools-0.2.0.zip`.
+1. `python blender/build_zip.py` writes `blender/dist/ctr_tools-0.2.1.zip`.
 2. In Blender: Edit > Preferences > Add-ons (4.2 and later: Get Extensions, then the menu at the top right)
    > Install from Disk, and pick the zip.
 3. The add-on's preferences take your ctr-native **Mods folder** (its data folder's `mods\`) and an

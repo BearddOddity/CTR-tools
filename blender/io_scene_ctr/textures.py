@@ -26,6 +26,12 @@ def to_word(r, g, b, a):
     return c or 0x8000
 
 
+def color_key(w):
+    """A color as shown: the semi-transparency bit (bit 15) left out, except on black, where it is what makes
+    the texel opaque."""
+    return w if w in (0, 0x8000) else w & 0x7FFF
+
+
 def word_rgb(c):
     return ((c & 0x1F) << 3, ((c >> 5) & 0x1F) << 3, ((c >> 10) & 0x1F) << 3)
 
@@ -85,6 +91,7 @@ def rect_changed(page, orig, rect):
 class Palette:
     def __init__(self, words):
         self.words = list(words)
+        self.keys = [color_key(w) for w in self.words]
         self.rgb = [word_rgb(w) for w in self.words]
         self.cache = {}
 
@@ -93,10 +100,11 @@ class Palette:
         hit = self.cache.get(word)
         if hit is not None:
             return hit
+        key = color_key(word)
         if word == 0:
             best = self.words.index(0) if 0 in self.words else 0
-        elif word in self.words:
-            best = self.words.index(word)
+        elif key in self.keys:
+            best = self.keys.index(key)
         else:
             r, g, b = word_rgb(word)
             best, dist = 0, None
@@ -110,8 +118,8 @@ class Palette:
         return best
 
     def holds(self, words):
-        have = set(self.words)
-        return all(w in have for w in words)
+        have = set(self.keys)
+        return all(color_key(w) in have for w in words)
 
 
 def median_cut(words, count):
@@ -225,7 +233,10 @@ def vram_blocks(materials):
         for m, rects, _changed in entries:
             for r in rects:
                 every += [to_word(*t) for t in texels(m["page"], r)]
-        pal = Palette(median_cut(every, COLORS[bpp]))
+        made = median_cut(every, COLORS[bpp])
+        # A color the old palette had keeps its old word, semi-transparency bit and all.
+        old = {color_key(w): w for w in reversed(clut[:COLORS[bpp]])}
+        pal = Palette([old.get(color_key(w), w) for w in made])
         for m, rects, _changed in entries:
             page_x, page_y = m["key"][0], m["key"][1]
             blocks += [encode_rect(m["page"], r, page_x, page_y, bpp, pal) for r in rects]

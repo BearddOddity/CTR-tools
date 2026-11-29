@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "ctr_tools"
-version = "0.2.0"
+version = "0.2.1"
 name = "CTR-tools: Crash Team Racing models"
 tagline = "Import, edit and export Crash Team Racing models and skins"
 maintainer = "CTR-tools contributors"
