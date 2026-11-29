@@ -22,6 +22,8 @@ def main():
         for name in sorted(os.listdir(SRC)):
             if name.endswith((".py", ".toml")):
                 z.write(os.path.join(SRC, name), f"io_scene_ctr/{name}")
+        for name in sorted(os.listdir(os.path.join(SRC, "data"))):
+            z.write(os.path.join(SRC, "data", name), f"io_scene_ctr/data/{name}")
         z.write(os.path.join(HERE, "..", "LICENSE"), "io_scene_ctr/LICENSE")
     print(out)
 
