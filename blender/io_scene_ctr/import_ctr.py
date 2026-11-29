@@ -239,9 +239,11 @@ def build_mesh_object(mesh, scale, vram, mat_cache, name):
     return obj
 
 
-def import_ctr(context, filepath, vram_paths=(), scale=0.01):
-    model = ctr_model.read_model_file(filepath)
-    vram = load_vram([p for p in vram_paths if p]) if any(vram_paths) else None
+def import_ctr(context, filepath, vram_paths=(), scale=0.01, data=None, vram=None):
+    """A model from filepath (or its bytes in data), its textures from vram_paths (or a Vram given)."""
+    model = ctr_model.read_model(data) if data is not None else ctr_model.read_model_file(filepath)
+    if vram is None and any(vram_paths):
+        vram = load_vram([p for p in vram_paths if p])
 
     coll = bpy.data.collections.new(model.name or "ctr_model")
     coll["ctr_model_name"] = model.name

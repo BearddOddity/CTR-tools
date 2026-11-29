@@ -204,6 +204,24 @@ class BlenderTests(unittest.TestCase):
         greens = sum(1 for i in range(0, len(px), 4) if px[i + 1] > 0.9 and px[i] < 0.1)
         self.assertGreater(greens, 0)
 
+    def test_import_from_disc(self):
+        import test_disc
+        tim = VramTests().tim(0, 576, 0, 64, 4, [0x2110] * 256, (48, 250, 16, [0] + [0x7FFF] * 15))
+        vrm = test_disc.struct.pack("<II", 0x20, len(tim)) + tim + b"\0\0\0\0"
+        model, *_ = build(textured=True)
+        big = test_disc.bigfile({test_disc.CRASH: cm.write_model(model), test_disc.SHARED: vrm})
+        folder = os.path.join(self.tmp, "disc")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "CTR.iso"), "wb") as f:
+            f.write(test_disc.iso(big))
+        io_scene_ctr.set_disc_path(bpy.context, folder)
+        items = io_scene_ctr._model_items(None, bpy.context)
+        self.assertEqual([i[1] for i in items], ["racers/hi/crash.ctr"])
+        self.assertEqual(bpy.ops.import_scene.ctr_disc(model=items[0][0]), {"FINISHED"})
+        obj = bpy.context.view_layer.objects.active
+        self.assertEqual(obj["ctr_disc_entry"], "models/racers/hi/crash.ctr")
+        self.assertTrue(any(m.get("ctr_clut") for m in obj.data.materials))
+
     def test_operators_registered(self):
         self.assertTrue(hasattr(bpy.ops.import_scene, "ctr"))
         self.assertTrue(hasattr(bpy.ops.export_scene, "ctr"))

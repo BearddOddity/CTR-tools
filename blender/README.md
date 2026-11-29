@@ -8,7 +8,7 @@ It is plain Python inside Blender (3.6 to 5.x), with no .NET or other program ne
 
 ## Install
 
-1. `python blender/build_zip.py` writes `blender/dist/ctr_tools-0.2.1.zip`.
+1. `python blender/build_zip.py` writes `blender/dist/ctr_tools-0.3.0.zip`.
 2. In Blender: Edit > Preferences > Add-ons (4.2 and later: Get Extensions, then the menu at the top right)
    > Install from Disk, and pick the zip.
 3. The add-on's preferences take your ctr-native **Mods folder** (its data folder's `mods\`) and an
@@ -16,6 +16,11 @@ It is plain Python inside Blender (3.6 to 5.x), with no .NET or other program ne
 
 ## Use
 
+- **From your disc:** **File > Import > CTR model from disc**, or **Import from disc** in the **CTR** tab of the 3D
+  view's sidebar. The first time, pick your disc: its `.bin`/`.iso` (or `.cue`), the folder holding it, an
+  extracted disc folder, or `BIGFILE.BIG`. Then type to search the models (racers, podium dances, boss heads and
+  bodies, ...) and pick one: it comes in with its textures, from the VRAM the game uses for it. The disc is only
+  read, never copied, and it is remembered in the add-on's preferences.
 - **File > Import > CTR model (.ctr)**, or the **CTR** tab in the 3D view's sidebar. Pick the model
   (for a racer, `models\racers\hi\crash.ctr` from BIGFILE.BIG: CTR-tools' bigtool or `blender/tools/check_disc.py --extract` gets it out) and, for
   textures, the `.vrm` holding them: `packs\shared.vrm` for the racers, `models\cutscenes1.vrm` (with
@@ -55,7 +60,7 @@ It is plain Python inside Blender (3.6 to 5.x), with no .NET or other program ne
 
 ## Tests
 
-- `python blender/tests/test_ctr_model.py` and `python blender/tests/test_textures.py` check the reader, writer
+- `python blender/tests/test_ctr_model.py`, `test_textures.py` and `test_disc.py` check the reader, writer
   and texture blocks without Blender.
 - `blender -b --python-exit-code 1 --python blender/tests/test_blender.py` (or any Python with the `bpy`
   module) imports, edits and exports inside Blender.

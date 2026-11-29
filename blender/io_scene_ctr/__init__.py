@@ -5,9 +5,9 @@
 bl_info = {
     "name": "CTR-tools: Crash Team Racing models (.ctr)",
     "author": "CTR-tools contributors",
-    "version": (0, 2, 1),
+    "version": (0, 3, 0),
     "blender": (3, 6, 0),
-    "location": "File > Import/Export > CTR model (.ctr); 3D View > Sidebar > CTR",
+    "location": "File > Import/Export > CTR model (.ctr) / CTR model from disc; 3D View > Sidebar > CTR",
     "description": "Import, edit and export Crash Team Racing models, and save them as ctr-native skins",
     "category": "Import-Export",
 }
@@ -45,8 +45,15 @@ class CTR_AddonPreferences(bpy.types.AddonPreferences):
         description="A .vrm or .tim file the textures come from when an import names none",
         subtype="FILE_PATH",
     )
+    disc_path: StringProperty(
+        name="CTR disc",
+        description="Your Crash Team Racing disc: its .bin/.iso (or .cue), an extracted disc folder, a folder "
+                    "holding either, or BIGFILE.BIG. Only read, never copied",
+        subtype="FILE_PATH",
+    )
 
     def draw(self, context):
+        self.layout.prop(self, "disc_path")
         self.layout.prop(self, "mods_dir")
         self.layout.prop(self, "vram_path")
 
@@ -89,6 +96,138 @@ class IMPORT_SCENE_OT_ctr(bpy.types.Operator, ImportHelper):
         anims = sum(len(m.anims) for m in model.meshes)
         self.report({"INFO"}, f"{model.name}: {len(objs)} level(s) of detail, {anims} animation(s)"
                     + ("" if paths else "; no VRAM given, so no textures"))
+        return {"FINISHED"}
+
+
+# ------------------------------------------------------------------------------------------ from the disc
+
+_disc_cache = {"key": None, "big": None, "items": []}
+
+
+def disc_path(context):
+    p = prefs(context)
+    return p.disc_path if p is not None else context.window_manager.get("ctr_disc_path", "")
+
+
+def set_disc_path(context, path):
+    p = prefs(context)
+    if p is not None:
+        p.disc_path = path
+        context.preferences.is_dirty = True
+    else:   # the add-on registered by hand (tests): no preferences
+        context.window_manager["ctr_disc_path"] = path
+
+
+def _open_disc(path):
+    """The disc's BIGFILE, kept open while the same disc is used."""
+    from . import disc
+    path = bpy.path.abspath(path)
+    try:
+        key = (path, os.path.getmtime(path))
+    except OSError:
+        raise disc.DiscError(f"{path} doesn't exist")
+    if _disc_cache["key"] != key:
+        if _disc_cache["big"] is not None:
+            _disc_cache["big"].close()
+        _disc_cache.update(key=None, big=None, items=[])
+        big = disc.BigFile(path)
+        items = [(str(i), n[len("models/"):] if n.startswith("models/") else n, f"BIGFILE entry {i}: {n}")
+                 for i, n in big.models()]
+        _disc_cache.update(key=key, big=big, items=items)
+    return _disc_cache["big"]
+
+
+def _model_items(self, context):
+    path = disc_path(context)
+    if not path:
+        return [("", "(pick your CTR disc first)", "")]
+    try:
+        _open_disc(path)
+    except Exception as e:  # noqa: BLE001 - shown in the list instead
+        return [("", f"(can't read the disc: {e})", "")]
+    return _disc_cache["items"] or [("", "(no models found)", "")]
+
+
+def import_from_disc(context, disc_path, index, scale=0.01):
+    """Import BIGFILE entry index with the VRAM its textures are in, all read from the disc."""
+    from . import disc, vram as vr
+    from .import_ctr import import_ctr
+    big = _open_disc(disc_path)
+    name = big.name(index)
+    vram = vr.Vram()
+    used = []
+    for vname in disc.vram_names(name, big.names):
+        vram.load(big.read_name(vname))
+        used.append(vname)
+    model, objs = import_ctr(context, name, (), scale, data=big.read(index), vram=vram if used else None)
+    for o in objs:
+        o["ctr_disc_entry"] = name
+    return model, objs, used
+
+
+class CTR_OT_pick_disc(bpy.types.Operator, ImportHelper):
+    """Pick your Crash Team Racing disc: its .bin/.iso or .cue, an extracted disc folder, or BIGFILE.BIG"""
+    bl_idname = "ctr.pick_disc"
+    bl_label = "Use this CTR disc"
+    bl_options = {"REGISTER"}
+
+    filter_glob: StringProperty(default="*.bin;*.iso;*.img;*.cue;*.big;*.BIG", options={"HIDDEN"})
+    then_import: BoolProperty(default=False, options={"HIDDEN", "SKIP_SAVE"})
+
+    def execute(self, context):
+        from . import disc
+        path = self.filepath
+        if not os.path.isfile(path):
+            path = os.path.dirname(path) if not os.path.isdir(path) else path
+        try:
+            big = disc.BigFile(path)
+            n = len(big.models())
+            big.close()
+        except (disc.DiscError, OSError) as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        set_disc_path(context, path)
+        self.report({"INFO"}, f"CTR disc: {n} models in BIGFILE.BIG")
+        if self.then_import:
+            bpy.app.timers.register(lambda: bpy.ops.import_scene.ctr_disc("INVOKE_DEFAULT") and None,
+                                    first_interval=0.1)
+        return {"FINISHED"}
+
+
+class IMPORT_SCENE_OT_ctr_disc(bpy.types.Operator):
+    """Import a model straight from your Crash Team Racing disc, with its textures"""
+    bl_idname = "import_scene.ctr_disc"
+    bl_label = "Import CTR model from disc"
+    bl_options = {"REGISTER", "UNDO"}
+    bl_property = "model"
+
+    model: EnumProperty(name="Model", items=_model_items)
+    scale: FloatProperty(name="Scale", description="Blender units per CTR world unit", default=0.01, min=1e-6,
+                         soft_max=1.0)
+
+    def invoke(self, context, event):
+        from . import disc
+        try:
+            if not disc_path(context):
+                raise disc.DiscError("no disc yet")
+            _open_disc(disc_path(context))
+        except (disc.DiscError, OSError):
+            return bpy.ops.ctr.pick_disc("INVOKE_DEFAULT", then_import=True)
+        context.window_manager.invoke_search_popup(self)
+        return {"RUNNING_MODAL"}
+
+    def execute(self, context):
+        from . import disc
+        if not self.model or not disc_path(context):
+            self.report({"ERROR"}, "pick your CTR disc and a model first")
+            return {"CANCELLED"}
+        try:
+            model, objs, used = import_from_disc(context, disc_path(context), int(self.model), self.scale)
+        except (disc.DiscError, CtrError, OSError, ValueError, IndexError) as e:
+            self.report({"ERROR"}, f"Can't import it: {e}")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"{model.name}: {len(objs)} level(s) of detail, textures from "
+                    + (", ".join(used) if used else "nowhere (no VRAM found)"))
         return {"FINISHED"}
 
 
@@ -263,7 +402,12 @@ class VIEW3D_PT_ctr(bpy.types.Panel):
     bl_category = "CTR"
 
     def draw(self, context):
+        p = prefs(context)
+        if p is not None:
+            row = self.layout.row(align=True)
+            row.prop(p, "disc_path", text="Disc")
         col = self.layout.column(align=True)
+        col.operator(IMPORT_SCENE_OT_ctr_disc.bl_idname, text="Import from disc", icon="DISC")
         col.operator(IMPORT_SCENE_OT_ctr.bl_idname, icon="IMPORT")
         col.operator(EXPORT_SCENE_OT_ctr.bl_idname, icon="EXPORT")
         col.operator(CTR_OT_export_skin.bl_idname, icon="MOD_CLOTH")
@@ -287,6 +431,7 @@ class VIEW3D_PT_ctr(bpy.types.Panel):
 
 def menu_import(self, context):
     self.layout.operator(IMPORT_SCENE_OT_ctr.bl_idname, text="CTR model (.ctr)")
+    self.layout.operator(IMPORT_SCENE_OT_ctr_disc.bl_idname, text="CTR model from disc")
 
 
 def menu_export(self, context):
@@ -294,7 +439,7 @@ def menu_export(self, context):
     self.layout.operator(CTR_OT_export_skin.bl_idname, text="CTR skin for ctr-native")
 
 
-CLASSES = (CTR_AddonPreferences, IMPORT_SCENE_OT_ctr, EXPORT_SCENE_OT_ctr, CTR_OT_export_skin, CTR_OT_paste_texture,
+CLASSES = (CTR_AddonPreferences, IMPORT_SCENE_OT_ctr, CTR_OT_pick_disc, IMPORT_SCENE_OT_ctr_disc, EXPORT_SCENE_OT_ctr, CTR_OT_export_skin, CTR_OT_paste_texture,
            VIEW3D_PT_ctr)
 
 
